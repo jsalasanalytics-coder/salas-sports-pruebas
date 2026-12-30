@@ -1,0 +1,40 @@
+name: Firma en Windows
+# Comprueba con el propio Windows que la firma del instalador es válida, y que instala y abre. No imprime datos del firmante.
+on: workflow_dispatch
+jobs:
+  win:
+    strategy:
+      fail-fast: false
+      matrix: { os: [windows-2022, windows-2025] }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - name: Paquete de prueba
+        shell: bash
+        env: { GH_TOKEN: '${{ github.token }}', CLAVE: '${{ secrets.PRUEBA_CLAVE }}' }
+        run: |
+          gh release download paquete -R "$GITHUB_REPOSITORY" -p 'win-firmado.enc' -D p
+          openssl enc -d -aes-256-cbc -pbkdf2 -iter 100000 -md sha256 -pass env:CLAVE -in p/win-firmado.enc -out setup.exe
+          rm -rf p
+      - name: Firma
+        shell: pwsh
+        run: |
+          $s=Get-AuthenticodeSignature .\setup.exe
+          "instalador: $($s.Status) | sello de tiempo: $($null -ne $s.TimeStamperCertificate) | vence: $($s.SignerCertificate.NotAfter.ToString('yyyy-MM-dd'))"
+          $n=$s.SignerCertificate.GetNameInfo('SimpleName',$false)
+          $h=[BitConverter]::ToString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($n))).Replace('-','').ToLower()
+          "nombre del firmante es el esperado: $($h -eq '73088609a1f064280954a3d3b713c87e5b1800db0b390388f5e754504db9fc9d')"
+          Copy-Item setup.exe alterado.exe
+          $f=[IO.File]::Open("$PWD\alterado.exe",'Open','ReadWrite'); $f.Position=5000000; $b=$f.ReadByte(); $f.Position=5000000; $f.WriteByte($b -bxor 255); $f.Close()
+          "copia alterada (tiene que dar HashMismatch): $((Get-AuthenticodeSignature .\alterado.exe).Status)"
+          if($s.Status -ne 'Valid' -or $h -ne '73088609a1f064280954a3d3b713c87e5b1800db0b390388f5e754504db9fc9d'){ throw 'firma no válida' }
+      - name: Instalar y abrir
+        shell: pwsh
+        run: |
+          Start-Process .\setup.exe -ArgumentList '/S' -Wait
+          $app="$env:LOCALAPPDATA\Programs\Salas Sports\Salas Sports.exe"
+          if(!(Test-Path $app)){ throw 'el instalador no dejó la app' }
+          "instalada: $((Get-Item $app).VersionInfo.ProductVersion) | firma del programa de adentro: $((Get-AuthenticodeSignature $app).Status)"
+          Start-Process $app; Start-Sleep 30
+          $n=@(Get-Process 'Salas Sports' -ErrorAction SilentlyContinue).Count; "procesos de la app a los 30 s: $n"
+          if($n -eq 0){ throw 'la app no quedó abierta' }
